@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minhoca Neon</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+        }
+
+        body {
+            background-color: #0d0d13;
+            color: #fff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #gameCanvas {
+            display: block;
+            background-color: #14141f;
+            cursor: crosshair;
+        }
+
+        canvas.blurred {
+            filter: blur(8px);
+        }
+
+        .hud {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 5;
+            font-size: 1.2rem;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            pointer-events: none;
+        }
+
+        .score-box {
+            color: #00ffcc;
+            text-shadow: 0 0 5px rgba(0, 255, 204, 0.8);
+            margin-bottom: 5px;
+        }
+
+        .length-box {
+            color: #ff007f;
+            text-shadow: 0 0 5px rgba(255, 0, 127, 0.8);
+        }
+
+        #minimap {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 120px;
+            height: 120px;
+            background: rgba(20, 20, 31, 0.8);
+            border: 2px solid #00ffcc;
+            border-radius: 50%;
+            pointer-events: none;
+            z-index: 5;
+        }
+
+        .overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: rgba(13, 13, 19, 0.7);
+            z-index: 10;
+        }
+
+        .overlay.hidden {
+            display: none !important;
+        }
+
+        h1 {
+            font-size: 3rem;
+            margin-bottom: 10px;
+            color: #00ffcc;
+            text-transform: uppercase;
+            letter-spacing: 3px;
+            text-align: center;
+        }
+
+        .menu-box {
+            background: rgba(20, 20, 31, 0.95);
+            border: 2px solid #00ffcc;
+            border-radius: 12px;
+            padding: 30px 40px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            max-width: 90%;
+        }
+
+        .btn-main {
+            background: #ff007f;
+            border: none;
+            color: white;
+            padding: 14px 40px;
+            font-size: 1.3rem;
+            font-weight: bold;
+            border-radius: 8px;
+            cursor: pointer;
+            text-transform: uppercase;
+            transition: transform 0.2s;
+            margin-top: 15px;
+        }
+
+        .btn-main:hover {
+            background: #ff3399;
+            transform: scale(1.05);
+        }
+
+        .tip-text {
+            margin-top: 20px;
+            font-size: 0.9rem;
+            color: #aaa;
+            text-align: center;
+            line-height: 1.5;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="hud">
+        <div class="score-box">Pontos: <span id="score">0</span></div>
+        <div class="length-box">Tamanho: <span id="length">10</span></div>
+    </div>
+
+    <canvas id="minimap" width="120" height="120"></canvas>
+    <canvas id="gameCanvas" class="blurred"></canvas>
+
+    <div id="start-screen" class="overlay">
+        <div class="menu-box">
+            <h1>Neon Slither</h1>
+            <div class="tip-text">
+                • Guie a cobra usando o <b>Mouse</b>.<br>
+                • Segure o <b>Clique Esquerdo</b> ou <b>Espaço</b> para Acelerar.<br>
+                • Os bots agora tomam decisões e caçam comida!<br>
+                • Faça as cobras inimigas colidirem no seu corpo.<br>
+                • Aperte <b>ESC</b> para pausar.
+            </div>
+            <button class="btn-main" onclick="startGame()">Jogar</button>
+        </div>
+    </div>
+
+    <div id="pause-screen" class="overlay hidden">
+        <div class="menu-box">
+            <h1>Jogo Pausado</h1>
+            <button class="btn-main" onclick="togglePause()" style="background: #ffcc00; color: #0d0d13;">Continuar</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const minimapCanvas = document.getElementById('minimap');
+        const minimapCtx = minimapCanvas.getContext('2d');
+
+        const scoreEl = document.getElementById('score');
+        const lengthEl = document.getElementById('length');
+        const startScreen = document.getElementById('start-screen');
+        const pauseScreen = document.getElementById('pause-screen');
+
+        const WORLD_SIZE = 2600;
+        const BOT_COUNT = 8;
+        const FOOD_COUNT = 350;
+
+        let mouseX = 0;
+        let mouseY = 0;
+        let isBoosting = false;
+
+        let player = null;
+        let bots = [];
+        let foods = [];
+        
+        let isGameRunning = false;
+        let isPaused = false;
+        let gameAnimationId = null;
+
+        const NEON_COLORS = [
+            { main: '#00ffcc' },
+            { main: '#ff007f' },
+            { main: '#ffcc00' },
+            { main: '#00ff66' },
+            { main: '#9900ff' }
+        ];
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        class Snake {
+            constructor(x, y, colorObj, isPlayer = false) {
+                this.x = x;
+                this.y = y;
+                this.color = colorObj;
+                this.isPlayer = isPlayer;
+                
+                this.angle = Math.random() * Math.PI * 2;
+                // Velocidade levemente reduzida para maior controle
+                this.speed = 2.6; 
+                this.radius = 11;
+                this.score = 0;
+
+                this.body = [];
+                this.targetLength = 15;
+                this.segmentSpacing = 4;
+                
+                this.botBoosting = false;
+
+                for (let i = 0; i < this.targetLength * this.segmentSpacing; i++) {
+                    this.body.push({ x: this.x, y: this.y });
+                }
+            }
+
+            update(allSnakes) {
+                let boosting = this.isPlayer ? isBoosting : this.botBoosting;
+                let currentSpeed = this.speed;
+
+                if (boosting && this.targetLength > 12) {
+                    currentSpeed = this.speed * 1.6;
+                    this.targetLength -= 0.03;
+                    if (this.isPlayer) {
+                        this.score = Math.max(0, Math.floor((this.targetLength - 15) * 10));
+                    }
+
+                    if (Math.random() < 0.2) {
+                        const tail = this.body[this.body.length - 1];
+                        foods.push(new Food(tail.x, tail.y, 2, this.color));
+                    }
+                }
+
+                if (this.isPlayer) {
+                    const centerX = canvas.width / 2;
+                    const centerY = canvas.height / 2;
+                    const targetAngle = Math.atan2(mouseY - centerY, mouseX - centerX);
+                    
+                    let diff = targetAngle - this.angle;
+                    while (diff < -Math.PI) diff += Math.PI * 2;
+                    while (diff > Math.PI) diff -= Math.PI * 2;
+                    this.angle += diff * 0.14;
+                } else {
+                    this.updateBotAI(allSnakes);
+                }
+
+                this.x += Math.cos(this.angle) * currentSpeed;
+                this.y += Math.sin(this.angle) * currentSpeed;
+
+                // Paredes do mundo
+                const distFromCenter = Math.hypot(this.x - WORLD_SIZE / 2, this.y - WORLD_SIZE / 2);
+                if (distFromCenter > WORLD_SIZE / 2 - this.radius) {
+                    this.angle += Math.PI * 0.3;
+                }
+
+                this.body.unshift({ x: this.x, y: this.y });
+
+                const desiredHistoryLength = Math.floor(this.targetLength * this.segmentSpacing);
+                while (this.body.length > desiredHistoryLength) {
+                    this.body.pop();
+                }
+
+                this.radius = 11 + Math.min(12, (this.targetLength - 15) * 0.06);
+            }
+
+            // IA Avançada para Bots
+            updateBotAI(allSnakes) {
+                this.botBoosting = false;
+                let desiredAngle = this.angle;
+
+                // 1. Evita colisão com o corpo de outras cobras
+                let threatDetected = false;
+                const lookAheadDist = 70 + (this.botBoosting ? 40 : 0);
+
+                for (let snake of allSnakes) {
+                    if (snake === this) continue;
+
+                    // Evita a cabeça e corpo dos outros
+                    for (let i = 0; i < snake.body.length; i += snake.segmentSpacing * 2) {
+                        const seg = snake.body[i];
+                        const dx = seg.x - this.x;
+                        const dy = seg.y - this.y;
+                        const dist = Math.hypot(dx, dy);
+
+                        if (dist < lookAheadDist) {
+                            const angleToSeg = Math.atan2(dy, dx);
+                            let angleDiff = angleToSeg - this.angle;
+                            while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+                            while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+
+                            if (Math.abs(angleDiff) < 1.2) { // Ameça à frente
+                                desiredAngle = this.angle + (angleDiff > 0 ? -1.5 : 1.5);
+                                threatDetected = true;
+                                if (dist < 45) this.botBoosting = true; // Turbo de esquiva
+                                break;
+                            }
+                        }
+                    }
+                    if (threatDetected) break;
+                }
+
+                // 2. Se não houver ameaça, caça comida valiosa por perto
+                if (!threatDetected) {
+                    let closestFood = null;
+                    let minDist = 220;
+
+                    for (let f of foods) {
+                        const dist = Math.hypot(f.x - this.x, f.y - this.y);
+                        // Prioriza orbes de morte (valiosos)
+                        const searchBonus = f.isDeathOrb ? 120 : 0; 
+                        if (dist - searchBonus < minDist) {
+                            minDist = dist - searchBonus;
+                            closestFood = f;
+                        }
+                    }
+
+                    if (closestFood) {
+                        desiredAngle = Math.atan2(closestFood.y - this.y, closestFood.x - this.x);
+                        if (closestFood.isDeathOrb && minDist < 150) {
+                            this.botBoosting = true; // Turbo para disputar comida valiosa
+                        }
+                    } else if (Math.random() < 0.02) {
+                        desiredAngle += (Math.random() - 0.5) * 0.8;
+                    }
+                }
+
+                // Suaviza a rotação do bot
+                let diff = desiredAngle - this.angle;
+                while (diff < -Math.PI) diff += Math.PI * 2;
+                while (diff > Math.PI) diff -= Math.PI * 2;
+                this.angle += diff * 0.12;
+            }
+
+            draw(cameraX, cameraY) {
+                if (this.body.length === 0) return;
+
+                ctx.lineWidth = this.radius * 2 - 2;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.strokeStyle = this.color.main;
+
+                ctx.beginPath();
+                const headScreenX = this.body[0].x - cameraX;
+                const headScreenY = this.body[0].y - cameraY;
+                ctx.moveTo(headScreenX, headScreenY);
+
+                let isVisible = false;
+
+                for (let i = this.segmentSpacing; i < this.body.length; i += this.segmentSpacing) {
+                    const segX = this.body[i].x - cameraX;
+                    const segY = this.body[i].y - cameraY;
+
+                    if (segX >= -50 && segX <= canvas.width + 50 && segY >= -50 && segY <= canvas.height + 50) {
+                        isVisible = true;
+                    }
+                    ctx.lineTo(segX, segY);
+                }
+
+                if (isVisible || this.isPlayer) {
+                    ctx.stroke();
+
+                    // Olhos
+                    ctx.fillStyle = '#0d0d13';
+                    const eyeOffset = this.radius * 0.5;
+                    const eyeRadius = Math.max(2, this.radius * 0.22);
+
+                    const leftEyeX = headScreenX + Math.cos(this.angle - 0.5) * eyeOffset;
+                    const leftEyeY = headScreenY + Math.sin(this.angle - 0.5) * eyeOffset;
+                    const rightEyeX = headScreenX + Math.cos(this.angle + 0.5) * eyeOffset;
+                    const rightEyeY = headScreenY + Math.sin(this.angle + 0.5) * eyeOffset;
+
+                    ctx.beginPath();
+                    ctx.arc(leftEyeX, leftEyeY, eyeRadius, 0, Math.PI * 2);
+                    ctx.arc(rightEyeX, rightEyeY, eyeRadius, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            die() {
+                for (let i = 0; i < this.body.length; i += this.segmentSpacing * 2) {
+                    const pt = this.body[i];
+                    foods.push(new Food(
+                        pt.x + (Math.random() - 0.5) * 10,
+                        pt.y + (Math.random() - 0.5) * 10,
+                        10,
+                        this.color
+                    ));
+                }
+            }
+        }
+
+        class Food {
+            constructor(x, y, value = 1, colorObj = null) {
+                this.x = x;
+                this.y = y;
+                this.value = value;
+                this.isDeathOrb = value > 3;
+                
+                this.color = colorObj || NEON_COLORS[Math.floor(Math.random() * NEON_COLORS.length)];
+                this.radius = this.isDeathOrb ? 6 : 3;
+            }
+
+            draw(cameraX, cameraY) {
+                const screenX = this.x - cameraX;
+                const screenY = this.y - cameraY;
+
+                if (screenX < -10 || screenX > canvas.width + 10 ||
+                    screenY < -10 || screenY > canvas.height + 10) return;
+
+                ctx.fillStyle = this.color.main;
+                ctx.beginPath();
+                ctx.arc(screenX, screenY, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        function initGame() {
+            player = new Snake(WORLD_SIZE / 2, WORLD_SIZE / 2, NEON_COLORS[0], true);
+            bots = [];
+            foods = [];
+
+            for (let i = 0; i < BOT_COUNT; i++) spawnBot();
+            for (let i = 0; i < FOOD_COUNT; i++) spawnRandomFood();
+        }
+
+        // Garante que o Bot NÃO nasça em cima ou na tela do Jogador
+        function spawnBot() {
+            let x, y, distToPlayer;
+            const minSafeDistance = 600; // Raio de segurança do player
+
+            do {
+                const angle = Math.random() * Math.PI * 2;
+                const dist = Math.random() * (WORLD_SIZE / 2 - 120);
+                x = WORLD_SIZE / 2 + Math.cos(angle) * dist;
+                y = WORLD_SIZE / 2 + Math.sin(angle) * dist;
+
+                distToPlayer = player ? Math.hypot(x - player.x, y - player.y) : minSafeDistance + 1;
+            } while (distToPlayer < minSafeDistance);
+
+            const color = NEON_COLORS[Math.floor(Math.random() * (NEON_COLORS.length - 1)) + 1];
+            const bot = new Snake(x, y, color, false);
+            bot.targetLength = Math.floor(Math.random() * 20) + 12;
+            bots.push(bot);
+        }
+
+        function spawnRandomFood() {
+            const angle = Math.random() * Math.PI * 2;
+            const dist = Math.random() * (WORLD_SIZE / 2 - 50);
+            const x = WORLD_SIZE / 2 + Math.cos(angle) * dist;
+            const y = WORLD_SIZE / 2 + Math.sin(angle) * dist;
+            foods.push(new Food(x, y, 1));
+        }
+
+        function startGame() {
+            startScreen.classList.add('hidden');
+            pauseScreen.classList.add('hidden');
+            canvas.classList.remove('blurred');
+
+            initGame();
+            isGameRunning = true;
+            isPaused = false;
+
+            if (gameAnimationId) cancelAnimationFrame(gameAnimationId);
+            gameLoop();
+        }
+
+        function gameOver() {
+            isGameRunning = false;
+            canvas.classList.add('blurred');
+            startScreen.classList.remove('hidden');
+        }
+
+        function togglePause() {
+            if (!isGameRunning) return;
+            isPaused = !isPaused;
+
+            if (isPaused) {
+                canvas.classList.add('blurred');
+                pauseScreen.classList.remove('hidden');
+            } else {
+                canvas.classList.remove('blurred');
+                pauseScreen.classList.add('hidden');
+                gameLoop();
+            }
+        }
+
+        function gameLoop() {
+            if (!isGameRunning || isPaused) return;
+
+            updateGame();
+            renderGame();
+
+            gameAnimationId = requestAnimationFrame(gameLoop);
+        }
+
+        function updateGame() {
+            const allSnakes = [player, ...bots];
+
+            player.update(allSnakes);
+            bots.forEach(bot => bot.update(allSnakes));
+
+            // 1. Colisão com Comida
+            allSnakes.forEach(snake => {
+                for (let i = foods.length - 1; i >= 0; i--) {
+                    const f = foods[i];
+                    const distSq = (snake.x - f.x) ** 2 + (snake.y - f.y) ** 2;
+                    const maxDist = (snake.radius + f.radius + 3) ** 2;
+
+                    if (distSq < maxDist) {
+                        snake.targetLength += f.value * 0.3;
+                        if (snake.isPlayer) {
+                            snake.score += f.value * 10;
+                            scoreEl.innerText = snake.score;
+                            lengthEl.innerText = Math.floor(snake.targetLength);
+                        }
+                        foods.splice(i, 1);
+                        if (!f.isDeathOrb) spawnRandomFood();
+                    }
+                }
+            });
+
+            // 2. Colisão Cobra vs Cobra
+            for (let i = allSnakes.length - 1; i >= 0; i--) {
+                const attacker = allSnakes[i];
+
+                for (let j = 0; j < allSnakes.length; j++) {
+                    const victim = allSnakes[j];
+                    if (attacker === victim) continue;
+
+                    for (let k = victim.segmentSpacing; k < victim.body.length; k += victim.segmentSpacing * 2) {
+                        const seg = victim.body[k];
+                        const distSq = (attacker.x - seg.x) ** 2 + (attacker.y - seg.y) ** 2;
+                        const minDist = (attacker.radius + victim.radius * 0.6) ** 2;
+
+                        if (distSq < minDist) {
+                            attacker.die();
+
+                            if (attacker.isPlayer) {
+                                gameOver();
+                                return;
+                            } else {
+                                bots = bots.filter(b => b !== attacker);
+                                spawnBot();
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        function renderGame() {
+            ctx.fillStyle = '#14141f';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const cameraX = player.x - canvas.width / 2;
+            const cameraY = player.y - canvas.height / 2;
+
+            // Grade Simples
+            ctx.strokeStyle = '#1a1a26';
+            ctx.lineWidth = 1;
+            const gridSize = 60;
+            const startX = -cameraX % gridSize;
+            const startY = -cameraY % gridSize;
+
+            ctx.beginPath();
+            for (let x = startX; x < canvas.width; x += gridSize) {
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, canvas.height);
+            }
+            for (let y = startY; y < canvas.height; y += gridSize) {
+                ctx.moveTo(0, y);
+                ctx.lineTo(canvas.width, y);
+            }
+            ctx.stroke();
+
+            // Borda do Mapa
+            ctx.strokeStyle = '#ff007f';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(WORLD_SIZE / 2 - cameraX, WORLD_SIZE / 2 - cameraY, WORLD_SIZE / 2, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Renderiza Objetos
+            foods.forEach(f => f.draw(cameraX, cameraY));
+            bots.forEach(bot => bot.draw(cameraX, cameraY));
+            player.draw(cameraX, cameraY);
+
+            renderMinimap();
+        }
+
+        function renderMinimap() {
+            minimapCtx.clearRect(0, 0, 120, 120);
+            const scale = 120 / WORLD_SIZE;
+
+            minimapCtx.fillStyle = '#ff007f';
+            bots.forEach(bot => {
+                minimapCtx.fillRect(bot.x * scale, bot.y * scale, 2, 2);
+            });
+
+            minimapCtx.fillStyle = '#00ffcc';
+            minimapCtx.fillRect(player.x * scale - 1, player.y * scale - 1, 3, 3);
+        }
+
+        window.addEventListener('mousemove', e => {
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+        });
+
+        window.addEventListener('mousedown', e => {
+            if (e.button === 0) isBoosting = true;
+        });
+
+        window.addEventListener('mouseup', e => {
+            if (e.button === 0) isBoosting = false;
+        });
+
+        window.addEventListener('keydown', e => {
+            if (e.code === 'Space') isBoosting = true;
+            if (e.key === 'Escape') togglePause();
+        });
+
+        window.addEventListener('keyup', e => {
+            if (e.code === 'Space') isBoosting = false;
+        });
+
+        initGame();
+        renderGame();
+    </script>
+</body>
+</html>
